@@ -129,18 +129,21 @@ class SandboxRuntime(Generic[TContext]):
                 ):
                     try:
                         try:
-                            await self.enqueue_memory_result(
-                                result,
-                                input_override=_stream_memory_input_override(result),
-                            )
-                        except Exception as error:
-                            log_model_and_tool_action_warning(
-                                logger,
-                                "Failed to enqueue sandbox memory after streamed run",
-                                error,
-                            )
-                        payload = await self.cleanup()
-                        result._sandbox_resume_state = payload
+                            try:
+                                await self.enqueue_memory_result(
+                                    result,
+                                    input_override=_stream_memory_input_override(result),
+                                )
+                            except Exception as error:
+                                log_model_and_tool_action_warning(
+                                    logger,
+                                    "Failed to enqueue sandbox memory after streamed run",
+                                    error,
+                                )
+                        finally:
+                            # Release the sandbox even if memory storage is cancelled.
+                            payload = await self.cleanup()
+                            result._sandbox_resume_state = payload
                     finally:
                         result._sandbox_session = None
 

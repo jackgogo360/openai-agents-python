@@ -828,7 +828,7 @@ class RunResultStreaming(RunResultBase):
         # Preserve dataclass field so repr/asdict continue to succeed.
         self.__dict__["current_agent"] = None
 
-    async def _run_sandbox_cleanup(self) -> None:
+    async def _run_sandbox_cleanup(self, *, ignore_task_cancellation: bool = False) -> None:
         sandbox_cleanup = self._sandbox_cleanup
         if sandbox_cleanup is None:
             return
@@ -849,7 +849,10 @@ class RunResultStreaming(RunResultBase):
             task = asyncio.create_task(_cleanup_once())
             self._sandbox_cleanup_task = task
 
-        await task
+        if ignore_task_cancellation:
+            await self._await_task_safely(task)
+        else:
+            await task
 
     def ensure_sandbox_cleanup_on_completion(self) -> None:
         if (
@@ -1184,7 +1187,7 @@ class RunResultStreaming(RunResultBase):
                 finally:
                     if not cancelled:
                         await self._await_model_provider_cleanup()
-                        await self._run_sandbox_cleanup()
+                        await self._run_sandbox_cleanup(ignore_task_cancellation=True)
             finally:
                 # Allow any pending callbacks (e.g., cancellation handlers) to enqueue their
                 # completion sentinels before we clear the queues for observability.

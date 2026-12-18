@@ -3228,6 +3228,78 @@ async def test_runner_releases_resources_when_cancelled_during_teardown(stage: s
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["model", "memory", "pre_stop", "dispose"])
+async def test_runner_streamed_releases_resources_when_cancelled_during_teardown(
+    stage: str,
+) -> None:
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def pause() -> None:
+        entered.set()
+        await release.wait()
+
+    class CleanupModel(ScriptedModel):
+        async def _cleanup_on_run_end(self, owner: object) -> None:
+            if stage == "model":
+                await pause()
+
+    class WritingSession(_FakeSession):
+        async def mkdir(
+            self, path: Path | str, *, parents: bool = False, user: str | User | None = None
+        ) -> None:
+            await pause()
+
+    session = WritingSession(Manifest()) if stage == "memory" else _FakeSession(Manifest())
+    client = _FakeClient(session)
+    if stage == "pre_stop":
+        client.session.register_pre_stop_hook(pause)
+
+    disposed_by: list[asyncio.Task[Any] | None] = []
+
+    async def dispose(**kwargs: Any) -> None:
+        disposed_by.append(asyncio.current_task())
+        if stage == "dispose":
+            await pause()
+
+    provider = ComputerProvider[FakeComputer](
+        create=AsyncMock(return_value=FakeComputer()), dispose=dispose
+    )
+    agent = SandboxAgent(
+        name="sandbox",
+        model=CleanupModel(steps=[[get_final_output_message(text)] for text in ("one", "two")]),
+        capabilities=[Memory(read=None)] if stage == "memory" else [],
+        tools=[ComputerTool(computer=provider)],
+    )
+
+    streamed = Runner.run_streamed(agent, "first", run_config=_sandbox_run_config(client))
+
+    async def _drain() -> None:
+        async for _ in streamed.stream_events():
+            pass
+
+    consumer = asyncio.create_task(_drain())
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+    finally:
+        streamed.cancel()
+        release.set()
+        await asyncio.wait_for(consumer, 3)
+
+    assert session.shutdown_calls == client.delete_calls == 1
+    assert len(disposed_by) == 1
+    assert {"agent", "task"} <= {span.span_data.type for span in fetch_ordered_spans()}
+
+    # A new streamed run on the same agent must be able to acquire the concurrency guard.
+    agent.capabilities = []
+    other = _FakeClient(_FakeSession(Manifest()))
+    next_streamed = Runner.run_streamed(agent, "second", run_config=_sandbox_run_config(other))
+    async for _ in next_streamed.stream_events():
+        pass
+    assert next_streamed.final_output == "two" and other.delete_calls == 1
+
+
+@pytest.mark.asyncio
 async def test_runner_clears_sandbox_session_from_non_streamed_results_after_cleanup() -> None:
     session = _FakeSession(Manifest())
     client = _FakeClient(session)
